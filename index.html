@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NEON CORE DEFENSE - 3D Shooter</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: "Segoe UI", "Malgun Gothic", sans-serif; color: #fff; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; transform: translate(-50%, -50%); }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #0ff; box-shadow: 0 0 6px #0ff; }
+  #crosshair::before { left: 10px; top: 0; width: 2px; height: 22px; }
+  #crosshair::after { top: 10px; left: 0; width: 22px; height: 2px; }
+  #stats { position: absolute; top: 16px; left: 20px; font-size: 18px; line-height: 1.6; text-shadow: 0 0 8px #0ff; }
+  #bars { position: absolute; bottom: 24px; left: 20px; width: 280px; }
+  .bar { height: 14px; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.3); margin-top: 6px; }
+  .bar > div { height: 100%; transition: width 0.1s; }
+  #hpFill { background: linear-gradient(90deg, #f05, #f80); box-shadow: 0 0 10px #f05; }
+  #coreFill { background: linear-gradient(90deg, #0af, #0ff); box-shadow: 0 0 10px #0ff; }
+  #ammo { position: absolute; bottom: 24px; right: 24px; font-size: 32px; text-shadow: 0 0 10px #ff0; color: #ff0; }
+  #msg { position: absolute; top: 30%; width: 100%; text-align: center; font-size: 42px; font-weight: bold; letter-spacing: 4px; text-shadow: 0 0 20px #f0f; opacity: 0; transition: opacity 0.4s; }
+  #damage { position: absolute; inset: 0; background: radial-gradient(circle, transparent 50%, rgba(255,0,60,0.6)); opacity: 0; transition: opacity 0.15s; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,10,0.85); z-index: 10; text-align: center; cursor: pointer; }
+  #overlay h1 { font-size: 56px; letter-spacing: 8px; color: #0ff; text-shadow: 0 0 25px #0ff, 0 0 50px #f0f; margin-bottom: 12px; }
+  #overlay .sub { font-size: 18px; color: #f8f; margin-bottom: 28px; }
+  #overlay .keys { font-size: 16px; line-height: 2; color: #ccc; background: rgba(255,255,255,0.05); padding: 18px 30px; border: 1px solid #0ff4; border-radius: 8px; }
+  #overlay .keys b { color: #ff0; }
+  #overlay .start { margin-top: 28px; font-size: 24px; color: #fff; animation: blink 1.2s infinite; }
+  #overlay .final { font-size: 26px; color: #ff0; margin-bottom: 20px; }
+  @keyframes blink { 50% { opacity: 0.3; } }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="crosshair"></div>
+  <div id="stats">
+    SCORE <span id="score">0</span><br>
+    WAVE <span id="wave">1</span><br>
+    ENEMIES <span id="enemies">0</span>
+  </div>
+  <div id="bars">
+    <div style="font-size:13px">PLAYER HP</div>
+    <div class="bar"><div id="hpFill" style="width:100%"></div></div>
+    <div style="font-size:13px; margin-top:8px">CORE SHIELD</div>
+    <div class="bar"><div id="coreFill" style="width:100%"></div></div>
+  </div>
+  <div id="ammo">15 / 15</div>
+  <div id="msg"></div>
+  <div id="damage"></div>
+</div>
+<div id="overlay">
+  <h1>NEON CORE DEFENSE</h1>
+  <div class="sub">사방에서 몰려오는 드론으로부터 에너지 코어를 지켜라</div>
+  <div id="finalScore" class="final" style="display:none"></div>
+  <div class="keys">
+    <b>W A S D</b> 이동 &nbsp;|&nbsp; <b>마우스</b> 조준 &nbsp;|&nbsp; <b>좌클릭</b> 발사(반자동, 15발)<br>
+    <b>Space</b> 점프 &nbsp;|&nbsp; <b>Shift</b> 대시 &nbsp;|&nbsp; <b>R</b> 재장전 &nbsp;|&nbsp; <b>Esc</b> 일시정지<br>
+    빨간 드론: 플레이어 추격 · 보라 드론: 코어 공격 · 노란 드론: 원거리 사격<br>
+    초록 큐브를 먹으면 체력 회복
+  </div>
+  <div class="start" id="startText">클릭해서 시작</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- 기본 설정 ----------
+const ARENA = 60;              // 경기장 반경
+const PLAYER_HEIGHT = 1.7;
+const MAG_SIZE = 15;   // 9mm 권총 탄창
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05010f);
+scene.fog = new THREE.Fog(0x05010f, 30, 110);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 300);
+camera.rotation.order = 'YXZ';
+
+scene.add(new THREE.AmbientLight(0x6060a0, 0.8));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+sun.position.set(20, 40, 10);
+sun.castShadow = true;
+sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
+sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun);
+
+// 바닥 + 네온 그리드
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(ARENA + 10, 64),
+  new THREE.MeshStandardMaterial({ color: 0x0a0618, roughness: 0.8 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+const grid = new THREE.GridHelper(ARENA * 2 + 20, 40, 0xff00ff, 0x2a0a5a);
+grid.position.y = 0.01;
+scene.add(grid);
+
+// 외곽 링
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(ARENA, 0.3, 8, 128),
+  new THREE.MeshBasicMaterial({ color: 0x00ffff })
+);
+ring.rotation.x = Math.PI / 2;
+ring.position.y = 0.3;
+scene.add(ring);
+
+// 엄폐물 기둥
+const obstacles = [];
+const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1a1040, emissive: 0x220044, roughness: 0.4 });
+for (let i = 0; i < 10; i++) {
+  const a = (i / 10) * Math.PI * 2 + 0.3;
+  const r = 22 + (i % 2) * 14;
+  const h = 3 + Math.random() * 5;
+  const p = new THREE.Mesh(new THREE.BoxGeometry(3, h, 3), pillarMat);
+  p.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
+  p.castShadow = p.receiveShadow = true;
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(p.geometry), new THREE.LineBasicMaterial({ color: 0x00ffff }));
+  p.add(edge);
+  scene.add(p);
+  obstacles.push({ x: p.position.x, z: p.position.z, half: 1.5 });
+}
+
+// 에너지 코어 (지켜야 할 목표)
+const core = new THREE.Group();
+const coreMesh = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(2, 1),
+  new THREE.MeshStandardMaterial({ color: 0x00ffff, emissive: 0x00aaff, emissiveIntensity: 1.2, flatShading: true })
+);
+coreMesh.position.y = 4;
+core.add(coreMesh);
+const coreShell = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(3, 1),
+  new THREE.MeshBasicMaterial({ color: 0x00ffff, wireframe: true, transparent: true, opacity: 0.35 })
+);
+coreShell.position.y = 4;
+core.add(coreShell);
+const base = new THREE.Mesh(new THREE.CylinderGeometry(3, 4, 1.2, 8), pillarMat);
+base.position.y = 0.6;
+core.add(base);
+const coreLight = new THREE.PointLight(0x00ffff, 30, 30);
+coreLight.position.y = 4;
+core.add(coreLight);
+scene.add(core);
+obstacles.push({ x: 0, z: 0, half: 3.5 });
+
+// 무기 모델: 베레타 92 스타일 9mm 권총 (오픈 슬라이드, 노출 총열, 각진 그립)
+const gun = new THREE.Group();
+const steel  = new THREE.MeshStandardMaterial({ color: 0x3a3a40, metalness: 0.7, roughness: 0.35 });
+const barrelM = new THREE.MeshStandardMaterial({ color: 0x8a8a8f, metalness: 1.0, roughness: 0.25 });
+const gripM  = new THREE.MeshStandardMaterial({ color: 0x5a3a22, metalness: 0.1, roughness: 0.7 });
+function part(geo, mat, x, y, z, parent = gun) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m;
+}
+// 슬라이드 (사격 시 뒤로 후퇴하는 부분)
+const slide = new THREE.Group();
+gun.add(slide);
+part(new THREE.BoxGeometry(0.032, 0.04, 0.09), steel, 0, 0, -0.025, slide);          // 후방 슬라이드
+part(new THREE.BoxGeometry(0.006, 0.03, 0.13), steel, 0.013, -0.005, -0.135, slide); // 오픈 슬라이드 좌측
+part(new THREE.BoxGeometry(0.006, 0.03, 0.13), steel, -0.013, -0.005, -0.135, slide);// 오픈 슬라이드 우측
+part(new THREE.BoxGeometry(0.032, 0.03, 0.015), steel, 0, -0.005, -0.2, slide);      // 머즐 부분
+part(new THREE.BoxGeometry(0.004, 0.008, 0.008), steel, 0, 0.014, -0.198, slide);    // 가늠쇠
+part(new THREE.BoxGeometry(0.02, 0.008, 0.006), steel, 0, 0.024, 0.012, slide);      // 가늠자
+for (let i = 0; i < 5; i++) part(new THREE.BoxGeometry(0.034, 0.03, 0.002), barrelM, 0, 0, -i * 0.006, slide); // 세레이션
+const barrel = part(new THREE.CylinderGeometry(0.009, 0.009, 0.15, 12), barrelM, 0, 0.004, -0.13);
+barrel.rotation.x = Math.PI / 2;
+// 프레임, 방아쇠
+part(new THREE.BoxGeometry(0.03, 0.02, 0.19), steel, 0, -0.03, -0.095);
+const guard = part(new THREE.TorusGeometry(0.02, 0.0035, 6, 16), steel, 0, -0.052, -0.07);
+guard.rotation.y = Math.PI / 2;
+const trigger = part(new THREE.BoxGeometry(0.006, 0.024, 0.006), barrelM, 0, -0.05, -0.062);
+trigger.rotation.x = 0.3;
+part(new THREE.BoxGeometry(0.008, 0.018, 0.01), steel, 0, 0.012, 0.03);              // 해머
+// 그립 (뒤로 기울어진 손잡이 + 나무 패널 + 탄창 바닥)
+const grip = new THREE.Group();
+grip.position.set(0, -0.09, 0.005);
+grip.rotation.x = -0.25;
+gun.add(grip);
+part(new THREE.BoxGeometry(0.03, 0.11, 0.048), steel, 0, 0, 0, grip);
+part(new THREE.BoxGeometry(0.036, 0.085, 0.038), gripM, 0, 0.004, 0, grip);
+part(new THREE.BoxGeometry(0.034, 0.008, 0.052), steel, 0, -0.058, 0, grip);
+const GUN_POS = new THREE.Vector3(0.12, -0.1, -0.3);
+gun.position.copy(GUN_POS);
+gun.rotation.y = 0.12; // 약간 비스듬히 보여 측면 실루엣이 드러나게
+const gunLight = new THREE.PointLight(0xffffff, 1.5, 1.5);
+gunLight.position.set(0.3, 0.1, 0.1);
+camera.add(gunLight);
+camera.add(gun);
+// 총구 화염
+const flash = new THREE.Mesh(
+  new THREE.SphereGeometry(0.03, 8, 8),
+  new THREE.MeshBasicMaterial({ color: 0xffcc66, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+flash.scale.set(1, 1, 2.2);
+flash.position.set(0, 0, -0.24);
+gun.add(flash);
+const muzzleFlash = new THREE.PointLight(0xffaa55, 0, 6);
+muzzleFlash.position.set(0.11, -0.1, -0.55);
+camera.add(muzzleFlash);
+scene.add(camera);
+
+// ---------- 사운드 (Web Audio 합성음) ----------
+let audio;
+// 실제 총성처럼 합성: 화약 폭발음(노이즈 크랙) + 저음 충격(붐) + 공간 잔향
+let noiseBuf, reverb;
+function initGunAudio() {
+  const sr = audio.sampleRate;
+  noiseBuf = audio.createBuffer(1, sr * 0.5, sr);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  // 실내 사격장 느낌의 짧은 잔향 (지수 감쇠 노이즈 임펄스)
+  const ir = audio.createBuffer(2, sr * 1.2, sr);
+  for (let c = 0; c < 2; c++) {
+    const ch = ir.getChannelData(c);
+    for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 3.5);
+  }
+  reverb = audio.createConvolver(); reverb.buffer = ir;
+  const rv = audio.createGain(); rv.gain.value = 0.35;
+  reverb.connect(rv); rv.connect(audio.destination);
+}
+function gunshot() {
+  const t = audio.currentTime;
+  const out = audio.createGain(); out.gain.value = 0.9;
+  const comp = audio.createDynamicsCompressor();
+  comp.threshold.value = -18; comp.ratio.value = 8; comp.attack.value = 0; comp.release.value = 0.1;
+  out.connect(comp); comp.connect(audio.destination); comp.connect(reverb);
+  // 1) 크랙: 밝은 노이즈가 급격히 어두워지며 감쇠
+  const n = audio.createBufferSource(); n.buffer = noiseBuf;
+  n.playbackRate.value = 0.9 + Math.random() * 0.2;
+  const lp = audio.createBiquadFilter(); lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(9000, t); lp.frequency.exponentialRampToValueAtTime(400, t + 0.25);
+  const ng = audio.createGain();
+  ng.gain.setValueAtTime(1.0, t); ng.gain.exponentialRampToValueAtTime(0.25, t + 0.03);
+  ng.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+  n.connect(lp); lp.connect(ng); ng.connect(out);
+  n.start(t); n.stop(t + 0.4);
+  // 2) 붐: 저음 충격파
+  const o = audio.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
+  const og = audio.createGain();
+  og.gain.setValueAtTime(1.0, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+  o.connect(og); og.connect(out);
+  o.start(t); o.stop(t + 0.22);
+  // 3) 슬라이드 작동 금속음
+  const k = audio.createBufferSource(); k.buffer = noiseBuf;
+  const bp = audio.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3500; bp.Q.value = 6;
+  const kg = audio.createGain();
+  kg.gain.setValueAtTime(0, t); kg.gain.setValueAtTime(0.25, t + 0.06); kg.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+  k.connect(bp); bp.connect(kg); kg.connect(out);
+  k.start(t); k.stop(t + 0.12);
+}
+function clickSound(delay, freq) {
+  const t = audio.currentTime + delay;
+  const k = audio.createBufferSource(); k.buffer = noiseBuf;
+  const bp = audio.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = 8;
+  const g = audio.createGain();
+  g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+  k.connect(bp); bp.connect(g); g.connect(audio.destination);
+  k.start(t); k.stop(t + 0.06);
+}
+function sfx(type) {
+  if (!audio) return;
+  if (type === 'shoot') return gunshot();
+  if (type === 'empty') return clickSound(0, 2500);
+  if (type === 'reload') { clickSound(0.05, 1800); clickSound(0.6, 2200); clickSound(1.0, 3000); return; }
+  const t = audio.currentTime;
+  const o = audio.createOscillator();
+  const g = audio.createGain();
+  o.connect(g); g.connect(audio.destination);
+  const presets = {
+    shoot: ['square', 880, 220, 0.08, 0.08],
+    hit:   ['triangle', 300, 120, 0.1, 0.12],
+    boom:  ['sawtooth', 160, 40, 0.3, 0.2],
+    hurt:  ['sawtooth', 120, 60, 0.25, 0.2],
+    pick:  ['sine', 500, 1200, 0.2, 0.15],
+    wave:  ['sine', 300, 900, 0.6, 0.15],
+  };
+  const [wave, f1, f2, dur, vol] = presets[type];
+  o.type = wave;
+  o.frequency.setValueAtTime(f1, t);
+  o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.start(t); o.stop(t + dur);
+}
+
+// ---------- 게임 상태 ----------
+const state = {
+  running: false, over: false,
+  hp: 100, core: 100, score: 0, wave: 0,
+  ammo: MAG_SIZE, reloading: 0, fireCd: 0,
+  vel: new THREE.Vector3(), onGround: true, dashCd: 0,
+  toSpawn: 0, spawnTimer: 0, waveDelay: 0,
+};
+const keys = {};
+let mouseDown = false;
+const enemies = [], bullets = [], enemyShots = [], particles = [], pickups = [];
+
+const ui = {
+  score: document.getElementById('score'), wave: document.getElementById('wave'),
+  enemies: document.getElementById('enemies'), hp: document.getElementById('hpFill'),
+  core: document.getElementById('coreFill'), ammo: document.getElementById('ammo'),
+  msg: document.getElementById('msg'), dmg: document.getElementById('damage'),
+  overlay: document.getElementById('overlay'), final: document.getElementById('finalScore'),
+  startText: document.getElementById('startText'),
+};
+function showMsg(text, ms = 1800) {
+  ui.msg.textContent = text; ui.msg.style.opacity = 1;
+  clearTimeout(showMsg.t); showMsg.t = setTimeout(() => ui.msg.style.opacity = 0, ms);
+}
+
+// ---------- 적 ----------
+const ENEMY_TYPES = {
+  chaser:  { color: 0xff2255, hp: 3, speed: 7,  score: 100, size: 0.9, geo: () => new THREE.OctahedronGeometry(0.9) },
+  raider:  { color: 0xaa44ff, hp: 5, speed: 5,  score: 150, size: 1.1, geo: () => new THREE.DodecahedronGeometry(1.1) },
+  gunner:  { color: 0xffcc00, hp: 4, speed: 4,  score: 200, size: 1.0, geo: () => new THREE.TetrahedronGeometry(1.2) },
+  brute:   { color: 0xff6600, hp: 20, speed: 2.5, score: 600, size: 2.0, geo: () => new THREE.BoxGeometry(3, 3, 3) },
+};
+function spawnEnemy(type) {
+  const def = ENEMY_TYPES[type];
+  const mesh = new THREE.Mesh(def.geo(), new THREE.MeshStandardMaterial({
+    color: def.color, emissive: def.color, emissiveIntensity: 0.6, flatShading: true,
+  }));
+  mesh.castShadow = true;
+  const a = Math.random() * Math.PI * 2;
+  mesh.position.set(Math.cos(a) * (ARENA - 2), 2 + Math.random() * 3, Math.sin(a) * (ARENA - 2));
+  scene.add(mesh);
+  const hpMul = 1 + (state.wave - 1) * 0.15;
+  enemies.push({ mesh, type, def, hp: Math.ceil(def.hp * hpMul), shootCd: 2 + Math.random() * 2, flash: 0, bob: Math.random() * 10 });
+}
+function nextWave() {
+  state.wave++;
+  state.toSpawn = 5 + state.wave * 3;
+  state.spawnTimer = 0;
+  showMsg(`WAVE ${state.wave}`);
+  sfx('wave');
+  if (state.wave % 5 === 0) { spawnEnemy('brute'); showMsg(`WAVE ${state.wave} - BOSS!`); }
+}
+function pickType() {
+  const r = Math.random();
+  if (state.wave >= 3 && r < 0.25) return 'gunner';
+  if (r < 0.55) return 'chaser';
+  return 'raider';
+}
+
+// ---------- 파티클 ----------
+const particleGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+function explode(pos, color, count = 16) {
+  for (let i = 0; i < count; i++) {
+    const m = new THREE.Mesh(particleGeo, new THREE.MeshBasicMaterial({ color, transparent: true }));
+    m.position.copy(pos);
+    scene.add(m);
+    particles.push({ mesh: m, vel: new THREE.Vector3((Math.random() - .5) * 16, Math.random() * 12, (Math.random() - .5) * 16), life: 0.8 });
+  }
+}
+
+// ---------- 사격 ----------
+const bulletGeo = new THREE.SphereGeometry(0.12, 6, 6);
+const bulletMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
+function shoot() {
+  if (state.reloading > 0 || state.fireCd > 0) return;
+  if (state.ammo <= 0) { sfx('empty'); reload(); return; }
+  state.ammo--; state.fireCd = 0.12;
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  dir.x += (Math.random() - .5) * 0.015; dir.y += (Math.random() - .5) * 0.015;
+  dir.normalize();
+  const b = new THREE.Mesh(bulletGeo, bulletMat);
+  b.position.copy(camera.position).addScaledVector(dir, 1);
+  scene.add(b);
+  bullets.push({ mesh: b, vel: dir.multiplyScalar(90), life: 1.5 });
+  muzzleFlash.intensity = 10;
+  flash.material.opacity = 1; flash.rotation.z = Math.random() * Math.PI;
+  slide.position.z = 0.035;          // 슬라이드 후퇴
+  gun.position.z = GUN_POS.z + 0.04; // 반동
+  gun.rotation.x += 0.18;            // 총구 들림
+  sfx('shoot');
+}
+function reload() {
+  if (state.reloading > 0 || state.ammo === MAG_SIZE) return;
+  state.reloading = 1.2; sfx('reload');
+}
+
+// ---------- 입력 ----------
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyR') reload();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('mousedown', e => { if (e.button === 0) { mouseDown = true; if (state.running) shoot(); } });
+addEventListener('mouseup', e => { if (e.button === 0) mouseDown = false; });
+addEventListener('mousemove', e => {
+  if (document.pointerLockElement !== renderer.domElement) return;
+  camera.rotation.y -= e.movementX * 0.0022;
+  camera.rotation.x -= e.movementY * 0.0022;
+  camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x));
+});
+ui.overlay.addEventListener('click', () => {
+  if (!audio) { audio = new (window.AudioContext || window.webkitAudioContext)(); initGunAudio(); }
+  if (state.over || !state.running && state.wave === 0) resetGame();
+  renderer.domElement.requestPointerLock();
+});
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === renderer.domElement;
+  state.running = locked && !state.over;
+  ui.overlay.style.display = locked ? 'none' : 'flex';
+  if (!locked && !state.over) { ui.startText.textContent = '일시정지 - 클릭해서 계속'; mouseDown = false; }
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function clearAll(list) { list.forEach(o => scene.remove(o.mesh)); list.length = 0; }
+function resetGame() {
+  [enemies, bullets, enemyShots, particles, pickups].forEach(clearAll);
+  Object.assign(state, { over: false, hp: 100, core: 100, score: 0, wave: 0, ammo: MAG_SIZE, reloading: 0, toSpawn: 0, waveDelay: 1 });
+  state.vel.set(0, 0, 0);
+  camera.position.set(0, PLAYER_HEIGHT, 14);
+  camera.rotation.set(0, 0, 0);
+  ui.final.style.display = 'none';
+}
+function gameOver(reason) {
+  state.over = true; state.running = false;
+  document.exitPointerLock();
+  ui.final.style.display = 'block';
+  ui.final.innerHTML = `${reason}<br>최종 점수 ${state.score} · 도달 웨이브 ${state.wave}`;
+  ui.startText.textContent = '클릭해서 다시 시작';
+  ui.overlay.style.display = 'flex';
+}
+
+// ---------- 충돌 ----------
+function collideObstacles(pos, radius) {
+  for (const o of obstacles) {
+    const dx = pos.x - o.x, dz = pos.z - o.z;
+    const lim = o.half + radius;
+    if (Math.abs(dx) < lim && Math.abs(dz) < lim) {
+      if (lim - Math.abs(dx) < lim - Math.abs(dz)) pos.x = o.x + Math.sign(dx) * lim;
+      else pos.z = o.z + Math.sign(dz) * lim;
+    }
+  }
+  const d = Math.hypot(pos.x, pos.z);
+  if (d > ARENA - 1) { pos.x *= (ARENA - 1) / d; pos.z *= (ARENA - 1) / d; }
+}
+function damagePlayer(n) {
+  state.hp -= n;
+  ui.dmg.style.opacity = 1; setTimeout(() => ui.dmg.style.opacity = 0, 150);
+  sfx('hurt');
+  if (state.hp <= 0) { state.hp = 0; gameOver('플레이어 사망'); }
+}
+
+// ---------- 메인 루프 ----------
+const clock = new THREE.Clock();
+const tmp = new THREE.Vector3();
+const shotGeo = new THREE.SphereGeometry(0.25, 8, 8);
+const shotMat = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
+
+function update(dt) {
+  // 이동
+  const fwd = new THREE.Vector3(-Math.sin(camera.rotation.y), 0, -Math.cos(camera.rotation.y));
+  const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+  const move = new THREE.Vector3();
+  if (keys.KeyW) move.add(fwd);
+  if (keys.KeyS) move.sub(fwd);
+  if (keys.KeyD) move.add(right);
+  if (keys.KeyA) move.sub(right);
+  move.normalize();
+  let speed = 10;
+  state.dashCd -= dt;
+  if (keys.ShiftLeft && state.dashCd <= 0 && move.lengthSq() > 0) { state.dashCd = 1.2; state.vel.addScaledVector(move, 30); }
+  state.vel.x += (move.x * speed - state.vel.x) * Math.min(1, dt * 10);
+  state.vel.z += (move.z * speed - state.vel.z) * Math.min(1, dt * 10);
+  if (keys.Space && state.onGround) { state.vel.y = 8; state.onGround = false; }
+  state.vel.y -= 22 * dt;
+  camera.position.addScaledVector(state.vel, dt);
+  if (camera.position.y <= PLAYER_HEIGHT) { camera.position.y = PLAYER_HEIGHT; state.vel.y = 0; state.onGround = true; }
+  collideObstacles(camera.position, 0.6);
+
+  // 무기
+  state.fireCd -= dt;
+  if (state.reloading > 0) {
+    state.reloading -= dt;
+    if (state.reloading <= 0) state.ammo = MAG_SIZE;
+  }
+  const k = Math.min(1, dt * 14);
+  gun.rotation.x += ((state.reloading > 0 ? -0.7 : 0) - gun.rotation.x) * k;
+  gun.position.z += (GUN_POS.z - gun.position.z) * k;
+  slide.position.z += (0 - slide.position.z) * Math.min(1, dt * 25);
+  muzzleFlash.intensity *= 0.7;
+  flash.material.opacity *= 0.5;
+
+  // 웨이브 관리
+  if (state.toSpawn > 0) {
+    state.spawnTimer -= dt;
+    if (state.spawnTimer <= 0) {
+      spawnEnemy(pickType()); state.toSpawn--;
+      state.spawnTimer = Math.max(0.3, 1.4 - state.wave * 0.08);
+    }
+  } else if (enemies.length === 0) {
+    state.waveDelay -= dt;
+    if (state.waveDelay <= 0) { nextWave(); state.waveDelay = 3; }
+  }
+
+  // 코어 연출
+  coreMesh.rotation.y += dt; coreMesh.rotation.x += dt * 0.5;
+  coreShell.rotation.y -= dt * 0.4;
+
+  // 총알
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.mesh.position.addScaledVector(b.vel, dt);
+    b.life -= dt;
+    let hit = false;
+    for (const e of enemies) {
+      if (b.mesh.position.distanceTo(e.mesh.position) < e.def.size + 0.3) {
+        e.hp--; e.flash = 0.08; hit = true; sfx('hit');
+        explode(b.mesh.position, e.def.color, 4);
+        break;
+      }
+    }
+    if (hit || b.life <= 0 || b.mesh.position.y < 0) { scene.remove(b.mesh); bullets.splice(i, 1); }
+  }
+
+  // 적 행동
+  const coreTarget = new THREE.Vector3(0, 4, 0);
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    if (e.hp <= 0) {
+      explode(e.mesh.position, e.def.color, e.type === 'brute' ? 50 : 18);
+      sfx('boom');
+      state.score += e.def.score;
+      if (Math.random() < 0.15 || e.type === 'brute') spawnPickup(e.mesh.position);
+      scene.remove(e.mesh); enemies.splice(i, 1);
+      continue;
+    }
+    e.bob += dt * 3;
+    e.mesh.rotation.x += dt * 2; e.mesh.rotation.y += dt * 3;
+    e.mesh.material.emissiveIntensity = e.flash > 0 ? 3 : 0.6;
+    e.flash -= dt;
+
+    const target = (e.type === 'chaser' || e.type === 'gunner') ? camera.position : coreTarget;
+    tmp.subVectors(target, e.mesh.position);
+    const dist = tmp.length();
+    tmp.normalize();
+    let keepAway = e.type === 'gunner' ? 18 : 0;
+    if (dist > keepAway) e.mesh.position.addScaledVector(tmp, e.def.speed * dt);
+    e.mesh.position.y += Math.sin(e.bob) * dt;
+    if (e.type === 'chaser') e.mesh.position.y += (PLAYER_HEIGHT - e.mesh.position.y) * dt;
+
+    // 공격
+    if (e.type === 'chaser' && e.mesh.position.distanceTo(camera.position) < 1.6) {
+      damagePlayer(15); explode(e.mesh.position, e.def.color); scene.remove(e.mesh); enemies.splice(i, 1); continue;
+    }
+    if ((e.type === 'raider' || e.type === 'brute') && e.mesh.position.distanceTo(coreTarget) < 4 + e.def.size) {
+      state.core -= (e.type === 'brute' ? 25 : 10);
+      explode(e.mesh.position, e.def.color, 20); sfx('boom');
+      coreMesh.material.emissive.setHex(0xff0044); setTimeout(() => coreMesh.material.emissive.setHex(0x00aaff), 200);
+      scene.remove(e.mesh); enemies.splice(i, 1);
+      if (state.core <= 0) { state.core = 0; gameOver('에너지 코어 파괴'); return; }
+      continue;
+    }
+    if (e.type === 'gunner') {
+      e.shootCd -= dt;
+      if (e.shootCd <= 0 && dist < 45) {
+        e.shootCd = Math.max(1, 2.5 - state.wave * 0.1);
+        const s = new THREE.Mesh(shotGeo, shotMat);
+        s.position.copy(e.mesh.position);
+        scene.add(s);
+        enemyShots.push({ mesh: s, vel: tmp.clone().multiplyScalar(22), life: 4 });
+      }
+    }
+  }
+
+  // 적 탄환
+  for (let i = enemyShots.length - 1; i >= 0; i--) {
+    const s = enemyShots[i];
+    s.mesh.position.addScaledVector(s.vel, dt);
+    s.life -= dt;
+    if (s.mesh.position.distanceTo(camera.position) < 0.8) { damagePlayer(10); s.life = 0; }
+    if (s.life <= 0) { scene.remove(s.mesh); enemyShots.splice(i, 1); }
+  }
+  if (state.over) return;
+
+  // 회복 아이템
+  for (let i = pickups.length - 1; i >= 0; i--) {
+    const p = pickups[i];
+    p.mesh.rotation.y += dt * 2;
+    p.mesh.position.y = 1 + Math.sin(performance.now() / 300) * 0.3;
+    if (Math.hypot(p.mesh.position.x - camera.position.x, p.mesh.position.z - camera.position.z) < 1.5) {
+      state.hp = Math.min(100, state.hp + 30);
+      state.core = Math.min(100, state.core + 10);
+      sfx('pick'); showMsg('+30 HP', 800);
+      scene.remove(p.mesh); pickups.splice(i, 1);
+    }
+  }
+
+  // 파티클
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.vel.y -= 20 * dt;
+    p.mesh.position.addScaledVector(p.vel, dt);
+    p.life -= dt;
+    p.mesh.material.opacity = Math.max(0, p.life / 0.8);
+    if (p.life <= 0) { scene.remove(p.mesh); particles.splice(i, 1); }
+  }
+}
+
+function spawnPickup(pos) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.7), new THREE.MeshStandardMaterial({ color: 0x00ff66, emissive: 0x00ff66, emissiveIntensity: 1 }));
+  m.position.set(pos.x, 1, pos.z);
+  collideObstacles(m.position, 0.5);
+  scene.add(m);
+  pickups.push({ mesh: m });
+}
+
+function updateHUD() {
+  ui.score.textContent = state.score;
+  ui.wave.textContent = state.wave;
+  ui.enemies.textContent = enemies.length + state.toSpawn;
+  ui.hp.style.width = state.hp + '%';
+  ui.core.style.width = state.core + '%';
+  ui.ammo.textContent = state.reloading > 0 ? 'RELOADING...' : `${state.ammo} / ${MAG_SIZE}`;
+}
+
+camera.position.set(0, PLAYER_HEIGHT, 14);
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (state.running) { update(dt); updateHUD(); }
+  else { coreMesh.rotation.y += dt * 0.5; if (!state.over && state.wave === 0) camera.rotation.y += dt * 0.1; }
+  renderer.render(scene, camera);
+}
+loop();
+</script>
+</body>
+</html>
